@@ -60,6 +60,10 @@ const PSBT_IN_TAP_BIP32_DERIVATION: u8 = 0x16;
 const PSBT_IN_TAP_INTERNAL_KEY: u8 = 0x17;
 /// Type: Taproot Merkle Root PSBT_IN_TAP_MERKLE_ROOT = 0x18
 const PSBT_IN_TAP_MERKLE_ROOT: u8 = 0x18;
+/// Type: Silent Payment ECDH Share PSBT_IN_SP_ECDH_SHARE = 0x1d
+const PSBT_IN_SP_ECDH_SHARE: u8 = 0x1d;
+/// Type: Silent Payment DLEQ Proof PSBT_IN_SP_DLEQ = 0x1e
+const PSBT_IN_SP_DLEQ: u8 = 0x1e;
 /// Type: Proprietary Use Type PSBT_IN_PROPRIETARY = 0xFC
 const PSBT_IN_PROPRIETARY: u8 = 0xFC;
 
@@ -124,6 +128,16 @@ pub struct Input {
     pub tap_internal_key: Option<XOnlyPublicKey>,
     /// Taproot Merkle root.
     pub tap_merkle_root: Option<TapNodeHash>,
+    /// Per-input Silent Payment ECDH shares, keyed by scan public key (BIP 375).
+    ///
+    /// `PSBT_IN_SP_ECDH_SHARE = 0x1d`
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq"))]
+    pub sp_ecdh_shares: BTreeMap<secp256k1::PublicKey, secp256k1::PublicKey>,
+    /// Per-input Silent Payment DLEQ proofs, keyed by scan public key (BIP 375).
+    ///
+    /// `PSBT_IN_SP_DLEQ = 0x1e`
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq_byte_values"))]
+    pub sp_dleqs: BTreeMap<secp256k1::PublicKey, Vec<u8>>,
     /// Proprietary key-value pairs for this input.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq_byte_values"))]
     pub proprietary: BTreeMap<raw::ProprietaryKey, Vec<u8>>,
@@ -353,6 +367,16 @@ impl Input {
                     self.tap_merkle_root <= <raw_key: _>|< raw_value: TapNodeHash>
                 }
             }
+            PSBT_IN_SP_ECDH_SHARE => {
+                impl_psbt_insert_pair! {
+                    self.sp_ecdh_shares <= <raw_key: secp256k1::PublicKey>|<raw_value: secp256k1::PublicKey>
+                }
+            }
+            PSBT_IN_SP_DLEQ => {
+                impl_psbt_insert_pair! {
+                    self.sp_dleqs <= <raw_key: secp256k1::PublicKey>|<raw_value: Vec<u8>>
+                }
+            }
             PSBT_IN_PROPRIETARY => {
                 let key = raw::ProprietaryKey::try_from(raw_key.clone())?;
                 match self.proprietary.entry(key) {
@@ -391,6 +415,8 @@ impl Input {
         self.tap_script_sigs.extend(other.tap_script_sigs);
         self.tap_scripts.extend(other.tap_scripts);
         self.tap_key_origins.extend(other.tap_key_origins);
+        self.sp_ecdh_shares.extend(other.sp_ecdh_shares);
+        self.sp_dleqs.extend(other.sp_dleqs);
         self.proprietary.extend(other.proprietary);
         self.unknown.extend(other.unknown);
 
@@ -483,6 +509,15 @@ impl Map for Input {
         impl_psbt_get_pair! {
             rv.push(self.tap_merkle_root, PSBT_IN_TAP_MERKLE_ROOT)
         }
+
+        impl_psbt_get_pair! {
+            rv.push_map(self.sp_ecdh_shares, PSBT_IN_SP_ECDH_SHARE)
+        }
+
+        impl_psbt_get_pair! {
+            rv.push_map(self.sp_dleqs, PSBT_IN_SP_DLEQ)
+        }
+
         for (key, value) in self.proprietary.iter() {
             rv.push(raw::Pair { key: key.to_key(), value: value.clone() });
         }

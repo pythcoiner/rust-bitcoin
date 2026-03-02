@@ -37,6 +37,7 @@ use crate::{Amount, FeeRate, TapLeafHash, TapSighashType};
 pub use self::{
     map::{Input, Output, PsbtSighashType},
     error::Error,
+    serialize::SilentPaymentV0Info,
 };
 
 /// A Partially Signed Transaction.
@@ -57,6 +58,19 @@ pub struct Psbt {
     /// Unknown global key-value pairs.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq_byte_values"))]
     pub unknown: BTreeMap<raw::Key, Vec<u8>>,
+
+    /// A global map from Silent Payment scan keys to ECDH shares (BIP 375).
+    ///
+    /// `PSBT_GLOBAL_SP_ECDH_SHARE = 0x07`: keyed by 33-byte scan key,
+    /// value is a 33-byte ECDH share public key.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq"))]
+    pub sp_ecdh_shares: BTreeMap<secp256k1::PublicKey, secp256k1::PublicKey>,
+    /// A global map from Silent Payment scan keys to DLEQ proofs (BIP 375).
+    ///
+    /// `PSBT_GLOBAL_SP_DLEQ = 0x08`: keyed by 33-byte scan key,
+    /// value is a 64-byte BIP 374 DLEQ proof.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq_byte_values"))]
+    pub sp_dleqs: BTreeMap<secp256k1::PublicKey, Vec<u8>>,
 
     /// The corresponding key-value map for each input in the unsigned transaction.
     pub inputs: Vec<Input>,
@@ -121,6 +135,8 @@ impl Psbt {
             version: 0,
             proprietary: Default::default(),
             unknown: Default::default(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
         };
         psbt.unsigned_tx_checks()?;
         Ok(psbt)
@@ -271,6 +287,8 @@ impl Psbt {
 
         self.proprietary.extend(other.proprietary);
         self.unknown.extend(other.unknown);
+        self.sp_ecdh_shares.extend(other.sp_ecdh_shares);
+        self.sp_dleqs.extend(other.sp_dleqs);
 
         for (self_input, other_input) in self.inputs.iter_mut().zip(other.inputs.into_iter()) {
             self_input.combine(other_input);
@@ -1325,6 +1343,8 @@ mod tests {
             version: 0,
             proprietary: BTreeMap::new(),
             unknown: BTreeMap::new(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
 
             inputs: vec![Input {
                 witness_utxo: Some(TxOut {
@@ -1353,6 +1373,8 @@ mod tests {
             version: 0,
             proprietary: BTreeMap::new(),
             unknown: BTreeMap::new(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
 
             inputs: vec![],
             outputs: vec![],
@@ -1494,6 +1516,8 @@ mod tests {
             version: 0,
             proprietary: Default::default(),
             unknown: Default::default(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
             inputs: vec![Input::default()],
             outputs: vec![Output::default(), Output::default()],
         };
@@ -1594,6 +1618,8 @@ mod tests {
             },
             proprietary: proprietary.clone(),
             unknown: unknown.clone(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
 
             inputs: vec![
                 Input {
@@ -1740,6 +1766,8 @@ mod tests {
                 version: 0,
                 proprietary: BTreeMap::new(),
                 unknown: BTreeMap::new(),
+                sp_ecdh_shares: Default::default(),
+                sp_dleqs: Default::default(),
 
                 inputs: vec![
                     Input {
@@ -2072,6 +2100,8 @@ mod tests {
             xpub: Default::default(),
             proprietary: Default::default(),
             unknown: BTreeMap::new(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
 
             inputs: vec![
                 Input {
@@ -2276,6 +2306,8 @@ mod tests {
             version: 0,
             proprietary: BTreeMap::new(),
             unknown: BTreeMap::new(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: Default::default(),
 
             inputs: vec![
                 Input {
@@ -2457,5 +2489,334 @@ mod tests {
 
         assert_eq!(signing_keys.len(), 1);
         assert_eq!(signing_keys[&0], SigningKeys::Ecdsa(vec![pk]));
+    }
+
+    // Helper to create a test secp256k1 public key from a byte.
+    fn test_secp_key(byte: u8) -> secp256k1::PublicKey {
+        // Use the generator point and tweak to get distinct valid keys.
+        let mut data = [0u8; 33];
+        data[0] = 0x02;
+        // Start from a known valid x-coordinate (generator point)
+        data[1] = 0x79;
+        data[2] = 0xBE;
+        data[3] = 0x66;
+        data[4] = 0x7E;
+        data[5] = 0xF9;
+        data[6] = 0xDC;
+        data[7] = 0xBB;
+        data[8] = 0xAC;
+        data[9] = 0x55;
+        data[10] = 0xA0;
+        data[11] = 0x62;
+        data[12] = 0x95;
+        data[13] = 0xCE;
+        data[14] = 0x87;
+        data[15] = 0x0B;
+        data[16] = 0x07;
+        data[17] = 0x02;
+        data[18] = 0x9B;
+        data[19] = 0xFC;
+        data[20] = 0xDB;
+        data[21] = 0x2D;
+        data[22] = 0xCE;
+        data[23] = 0x28;
+        data[24] = 0xD9;
+        data[25] = 0x59;
+        data[26] = 0xF2;
+        data[27] = 0x81;
+        data[28] = 0x5B;
+        data[29] = 0x16;
+        data[30] = 0xF8;
+        data[31] = 0x17;
+        data[32] = 0x98;
+
+        if byte == 0 {
+            secp256k1::PublicKey::from_slice(&data).unwrap()
+        } else {
+            // Use a different prefix to get a second valid key from same x
+            data[0] = 0x03;
+            secp256k1::PublicKey::from_slice(&data).unwrap()
+        }
+    }
+
+    #[test]
+    fn serialize_then_deserialize_output_sp_fields() {
+        let scan_key = test_secp_key(0);
+        let spend_key = test_secp_key(1);
+
+        let expected = Output {
+            sp_v0_info: Some(super::serialize::SilentPaymentV0Info { scan_key, spend_key }),
+            sp_v0_label: Some(42),
+            ..Default::default()
+        };
+
+        let actual = Output::deserialize(&expected.serialize()).unwrap();
+        assert_eq!(expected, actual);
+    }
+
+    #[test]
+    fn serialize_then_deserialize_input_sp_fields() {
+        let scan_key = test_secp_key(0);
+        let ecdh_share = test_secp_key(1);
+
+        let mut sp_ecdh_shares = BTreeMap::new();
+        sp_ecdh_shares.insert(scan_key, ecdh_share);
+
+        let mut sp_dleqs = BTreeMap::new();
+        sp_dleqs.insert(scan_key, vec![0xaa; 64]);
+
+        let expected = Input {
+            sp_ecdh_shares,
+            sp_dleqs,
+            ..Default::default()
+        };
+
+        let actual = Input::deserialize(&expected.serialize()).unwrap();
+        assert_eq!(expected, actual);
+    }
+
+    #[test]
+    fn serialize_then_deserialize_global_sp_fields() {
+        let scan_key = test_secp_key(0);
+        let ecdh_share = test_secp_key(1);
+
+        let mut sp_ecdh_shares = BTreeMap::new();
+        sp_ecdh_shares.insert(scan_key, ecdh_share);
+
+        let mut sp_dleqs = BTreeMap::new();
+        sp_dleqs.insert(scan_key, vec![0xbb; 64]);
+
+        let expected = Psbt {
+            unsigned_tx: Transaction {
+                version: transaction::Version::TWO,
+                lock_time: absolute::LockTime::ZERO,
+                input: vec![],
+                output: vec![],
+            },
+            xpub: Default::default(),
+            version: 0,
+            proprietary: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+            sp_ecdh_shares,
+            sp_dleqs,
+            inputs: vec![],
+            outputs: vec![],
+        };
+
+        let actual = Psbt::deserialize(&expected.serialize()).unwrap();
+        assert_eq!(expected, actual);
+    }
+
+    #[test]
+    fn serialize_then_deserialize_psbt_all_sp_fields() {
+        // A PSBT with SP fields in all scopes: global, input, and output.
+        let scan_key = test_secp_key(0);
+        let ecdh_share = test_secp_key(1);
+
+        let mut global_ecdh = BTreeMap::new();
+        global_ecdh.insert(scan_key, ecdh_share);
+        let mut global_dleqs = BTreeMap::new();
+        global_dleqs.insert(scan_key, vec![0xcc; 64]);
+
+        let mut input_ecdh = BTreeMap::new();
+        input_ecdh.insert(scan_key, ecdh_share);
+        let mut input_dleqs = BTreeMap::new();
+        input_dleqs.insert(scan_key, vec![0xdd; 64]);
+
+        let expected = Psbt {
+            unsigned_tx: Transaction {
+                version: transaction::Version::TWO,
+                lock_time: absolute::LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: OutPoint {
+                        txid: "f61b1742ca13176464adb3cb66050c00787bb3a4eead37e985f2df1e37718126"
+                            .parse()
+                            .unwrap(),
+                        vout: 0,
+                    },
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::ENABLE_LOCKTIME_NO_RBF,
+                    witness: Witness::default(),
+                }],
+                output: vec![TxOut {
+                    value: Amount::from_sat(100_000_000),
+                    script_pubkey: ScriptBuf::from_hex(
+                        "a9143545e6e33b832c47050f24d3eeb93c9c03948bc787",
+                    )
+                    .unwrap(),
+                }],
+            },
+            xpub: Default::default(),
+            version: 0,
+            proprietary: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+            sp_ecdh_shares: global_ecdh,
+            sp_dleqs: global_dleqs,
+            inputs: vec![Input {
+                sp_ecdh_shares: input_ecdh,
+                sp_dleqs: input_dleqs,
+                ..Default::default()
+            }],
+            outputs: vec![Output {
+                sp_v0_info: Some(super::serialize::SilentPaymentV0Info {
+                    scan_key,
+                    spend_key: ecdh_share,
+                }),
+                sp_v0_label: Some(12345),
+                ..Default::default()
+            }],
+        };
+
+        let serialized = expected.serialize();
+        let actual = Psbt::deserialize(&serialized).unwrap();
+        assert_eq!(expected, actual);
+    }
+
+    #[test]
+    fn combine_psbt_sp_fields() {
+        let scan_key = test_secp_key(0);
+        let ecdh_share = test_secp_key(1);
+
+        let base_tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: "f61b1742ca13176464adb3cb66050c00787bb3a4eead37e985f2df1e37718126"
+                        .parse()
+                        .unwrap(),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_LOCKTIME_NO_RBF,
+                witness: Witness::default(),
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(100_000_000),
+                script_pubkey: ScriptBuf::from_hex(
+                    "a9143545e6e33b832c47050f24d3eeb93c9c03948bc787",
+                )
+                .unwrap(),
+            }],
+        };
+
+        // psbt1 has global + input SP fields
+        let mut global_ecdh = BTreeMap::new();
+        global_ecdh.insert(scan_key, ecdh_share);
+
+        let mut input_ecdh = BTreeMap::new();
+        input_ecdh.insert(scan_key, ecdh_share);
+
+        let mut psbt1 = Psbt {
+            unsigned_tx: base_tx.clone(),
+            xpub: Default::default(),
+            version: 0,
+            proprietary: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+            sp_ecdh_shares: global_ecdh,
+            sp_dleqs: Default::default(),
+            inputs: vec![Input {
+                sp_ecdh_shares: input_ecdh,
+                ..Default::default()
+            }],
+            outputs: vec![Output::default()],
+        };
+
+        // psbt2 has global DLEQ + output SP fields
+        let mut global_dleqs = BTreeMap::new();
+        global_dleqs.insert(scan_key, vec![0xaa; 64]);
+
+        let psbt2 = Psbt {
+            unsigned_tx: base_tx,
+            xpub: Default::default(),
+            version: 0,
+            proprietary: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+            sp_ecdh_shares: Default::default(),
+            sp_dleqs: global_dleqs,
+            inputs: vec![Input::default()],
+            outputs: vec![Output {
+                sp_v0_info: Some(super::serialize::SilentPaymentV0Info {
+                    scan_key,
+                    spend_key: ecdh_share,
+                }),
+                sp_v0_label: Some(7),
+                ..Default::default()
+            }],
+        };
+
+        psbt1.combine(psbt2).expect("combine to succeed");
+
+        // After combine, psbt1 should have fields from both
+        assert!(psbt1.sp_ecdh_shares.contains_key(&scan_key));
+        assert!(psbt1.sp_dleqs.contains_key(&scan_key));
+        assert!(psbt1.inputs[0].sp_ecdh_shares.contains_key(&scan_key));
+        assert!(psbt1.outputs[0].sp_v0_info.is_some());
+        assert_eq!(psbt1.outputs[0].sp_v0_label, Some(7));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_serde_psbt_sp_fields() {
+        let scan_key = test_secp_key(0);
+        let ecdh_share = test_secp_key(1);
+
+        let mut global_ecdh = BTreeMap::new();
+        global_ecdh.insert(scan_key, ecdh_share);
+        let mut global_dleqs = BTreeMap::new();
+        global_dleqs.insert(scan_key, vec![0xee; 64]);
+
+        let mut input_ecdh = BTreeMap::new();
+        input_ecdh.insert(scan_key, ecdh_share);
+        let mut input_dleqs = BTreeMap::new();
+        input_dleqs.insert(scan_key, vec![0xff; 64]);
+
+        let psbt = Psbt {
+            unsigned_tx: Transaction {
+                version: transaction::Version::TWO,
+                lock_time: absolute::LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: OutPoint {
+                        txid: "f61b1742ca13176464adb3cb66050c00787bb3a4eead37e985f2df1e37718126"
+                            .parse()
+                            .unwrap(),
+                        vout: 0,
+                    },
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::ENABLE_LOCKTIME_NO_RBF,
+                    witness: Witness::default(),
+                }],
+                output: vec![TxOut {
+                    value: Amount::from_sat(100_000_000),
+                    script_pubkey: ScriptBuf::from_hex(
+                        "a9143545e6e33b832c47050f24d3eeb93c9c03948bc787",
+                    )
+                    .unwrap(),
+                }],
+            },
+            xpub: Default::default(),
+            version: 0,
+            proprietary: BTreeMap::new(),
+            unknown: BTreeMap::new(),
+            sp_ecdh_shares: global_ecdh,
+            sp_dleqs: global_dleqs,
+            inputs: vec![Input {
+                sp_ecdh_shares: input_ecdh,
+                sp_dleqs: input_dleqs,
+                ..Default::default()
+            }],
+            outputs: vec![Output {
+                sp_v0_info: Some(super::serialize::SilentPaymentV0Info {
+                    scan_key,
+                    spend_key: ecdh_share,
+                }),
+                sp_v0_label: Some(42),
+                ..Default::default()
+            }],
+        };
+
+        let encoded = serde_json::to_string(&psbt).unwrap();
+        let decoded: Psbt = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(psbt, decoded);
     }
 }

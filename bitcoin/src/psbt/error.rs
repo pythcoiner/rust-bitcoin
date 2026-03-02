@@ -99,6 +99,8 @@ pub enum Error {
     Version(&'static str),
     /// PSBT data is not consumed entirely
     PartialDataConsumption,
+    /// Error related to Silent Payment PSBT fields (BIP 375)
+    SilentPayment(&'static str),
     /// I/O error.
     Io(io::Error),
 }
@@ -156,6 +158,7 @@ impl fmt::Display for Error {
             Version(s) => write!(f, "version error {}", s),
             PartialDataConsumption =>
                 f.write_str("data not consumed entirely when explicitly deserializing"),
+            SilentPayment(s) => write!(f, "silent payment error - {}", s),
             Io(ref e) => write_err!(f, "I/O error"; e),
         }
     }
@@ -198,7 +201,8 @@ impl std::error::Error for Error {
             | TapTree(_)
             | XPubKey(_)
             | Version(_)
-            | PartialDataConsumption => None,
+            | PartialDataConsumption
+            | SilentPayment(_) => None,
         }
     }
 }

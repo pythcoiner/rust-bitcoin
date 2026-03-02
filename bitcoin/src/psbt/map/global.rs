@@ -8,6 +8,7 @@ use crate::consensus::encode::MAX_VEC_SIZE;
 use crate::consensus::{encode, Decodable};
 use crate::prelude::*;
 use crate::psbt::map::Map;
+use crate::psbt::serialize::{Deserialize, Serialize};
 use crate::psbt::{raw, Error, Psbt};
 
 /// Type: Unsigned Transaction PSBT_GLOBAL_UNSIGNED_TX = 0x00
@@ -16,6 +17,10 @@ const PSBT_GLOBAL_UNSIGNED_TX: u8 = 0x00;
 const PSBT_GLOBAL_XPUB: u8 = 0x01;
 /// Type: Version Number PSBT_GLOBAL_VERSION = 0xFB
 const PSBT_GLOBAL_VERSION: u8 = 0xFB;
+/// Type: Silent Payment ECDH Share PSBT_GLOBAL_SP_ECDH_SHARE = 0x07
+const PSBT_GLOBAL_SP_ECDH_SHARE: u8 = 0x07;
+/// Type: Silent Payment DLEQ Proof PSBT_GLOBAL_SP_DLEQ = 0x08
+const PSBT_GLOBAL_SP_DLEQ: u8 = 0x08;
 /// Type: Proprietary Use Type PSBT_GLOBAL_PROPRIETARY = 0xFC
 const PSBT_GLOBAL_PROPRIETARY: u8 = 0xFC;
 
@@ -49,6 +54,26 @@ impl Map for Psbt {
             });
         }
 
+        for (scan_key, ecdh_share) in &self.sp_ecdh_shares {
+            rv.push(raw::Pair {
+                key: raw::Key {
+                    type_value: PSBT_GLOBAL_SP_ECDH_SHARE,
+                    key: Serialize::serialize(scan_key),
+                },
+                value: Serialize::serialize(ecdh_share),
+            });
+        }
+
+        for (scan_key, dleq_proof) in &self.sp_dleqs {
+            rv.push(raw::Pair {
+                key: raw::Key {
+                    type_value: PSBT_GLOBAL_SP_DLEQ,
+                    key: Serialize::serialize(scan_key),
+                },
+                value: dleq_proof.clone(),
+            });
+        }
+
         // Serializing version only for non-default value; otherwise test vectors fail
         if self.version > 0 {
             rv.push(raw::Pair {
@@ -77,6 +102,9 @@ impl Psbt {
         let mut unknowns: BTreeMap<raw::Key, Vec<u8>> = Default::default();
         let mut xpub_map: BTreeMap<Xpub, (Fingerprint, DerivationPath)> = Default::default();
         let mut proprietary: BTreeMap<raw::ProprietaryKey, Vec<u8>> = Default::default();
+        let mut sp_ecdh_shares: BTreeMap<secp256k1::PublicKey, secp256k1::PublicKey> =
+            Default::default();
+        let mut sp_dleqs: BTreeMap<secp256k1::PublicKey, Vec<u8>> = Default::default();
 
         loop {
             match raw::Pair::decode(&mut r) {
@@ -174,6 +202,38 @@ impl Psbt {
                                 return Err(Error::InvalidKey(pair.key));
                             }
                         }
+                        PSBT_GLOBAL_SP_ECDH_SHARE => {
+                            if !pair.key.key.is_empty() {
+                                let scan_key: secp256k1::PublicKey =
+                                    Deserialize::deserialize(&pair.key.key)?;
+                                let ecdh_share: secp256k1::PublicKey =
+                                    Deserialize::deserialize(&pair.value)?;
+                                match sp_ecdh_shares.entry(scan_key) {
+                                    btree_map::Entry::Vacant(entry) => {
+                                        entry.insert(ecdh_share);
+                                    }
+                                    btree_map::Entry::Occupied(_) =>
+                                        return Err(Error::DuplicateKey(pair.key)),
+                                }
+                            } else {
+                                return Err(Error::InvalidKey(pair.key));
+                            }
+                        }
+                        PSBT_GLOBAL_SP_DLEQ => {
+                            if !pair.key.key.is_empty() {
+                                let scan_key: secp256k1::PublicKey =
+                                    Deserialize::deserialize(&pair.key.key)?;
+                                match sp_dleqs.entry(scan_key) {
+                                    btree_map::Entry::Vacant(entry) => {
+                                        entry.insert(pair.value);
+                                    }
+                                    btree_map::Entry::Occupied(_) =>
+                                        return Err(Error::DuplicateKey(pair.key)),
+                                }
+                            } else {
+                                return Err(Error::InvalidKey(pair.key));
+                            }
+                        }
                         PSBT_GLOBAL_PROPRIETARY => match proprietary
                             .entry(raw::ProprietaryKey::try_from(pair.key.clone())?)
                         {
@@ -204,6 +264,8 @@ impl Psbt {
                 xpub: xpub_map,
                 proprietary,
                 unknown: unknowns,
+                sp_ecdh_shares,
+                sp_dleqs,
                 inputs: vec![],
                 outputs: vec![],
             })

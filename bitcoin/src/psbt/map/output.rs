@@ -6,6 +6,7 @@ use crate::bip32::KeySource;
 use crate::blockdata::script::ScriptBuf;
 use crate::prelude::*;
 use crate::psbt::map::Map;
+use crate::psbt::serialize::SilentPaymentV0Info;
 use crate::psbt::{raw, Error};
 use crate::taproot::{TapLeafHash, TapTree};
 
@@ -21,6 +22,10 @@ const PSBT_OUT_TAP_INTERNAL_KEY: u8 = 0x05;
 const PSBT_OUT_TAP_TREE: u8 = 0x06;
 /// Type: Taproot Key BIP 32 Derivation Path PSBT_OUT_TAP_BIP32_DERIVATION = 0x07
 const PSBT_OUT_TAP_BIP32_DERIVATION: u8 = 0x07;
+/// Type: Silent Payment V0 Info PSBT_OUT_SP_V0_INFO = 0x09
+const PSBT_OUT_SP_V0_INFO: u8 = 0x09;
+/// Type: Silent Payment V0 Label PSBT_OUT_SP_V0_LABEL = 0x0a
+const PSBT_OUT_SP_V0_LABEL: u8 = 0x0a;
 /// Type: Proprietary Use Type PSBT_IN_PROPRIETARY = 0xFC
 const PSBT_OUT_PROPRIETARY: u8 = 0xFC;
 
@@ -45,6 +50,14 @@ pub struct Output {
     /// Map of tap root x only keys to origin info and leaf hashes contained in it.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq"))]
     pub tap_key_origins: BTreeMap<XOnlyPublicKey, (Vec<TapLeafHash>, KeySource)>,
+    /// Silent Payment v0 output information (BIP 375).
+    ///
+    /// `PSBT_OUT_SP_V0_INFO = 0x09`: version byte (0x00) + 33-byte scan key + 33-byte spend key.
+    pub sp_v0_info: Option<SilentPaymentV0Info>,
+    /// Silent Payment v0 label (BIP 375).
+    ///
+    /// `PSBT_OUT_SP_V0_LABEL = 0x0a`: 32-bit unsigned integer in LE.
+    pub sp_v0_label: Option<u32>,
     /// Proprietary key-value pairs for this output.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_utils::btreemap_as_seq_byte_values"))]
     pub proprietary: BTreeMap<raw::ProprietaryKey, Vec<u8>>,
@@ -71,6 +84,16 @@ impl Output {
             PSBT_OUT_BIP32_DERIVATION => {
                 impl_psbt_insert_pair! {
                     self.bip32_derivation <= <raw_key: secp256k1::PublicKey>|<raw_value: KeySource>
+                }
+            }
+            PSBT_OUT_SP_V0_INFO => {
+                impl_psbt_insert_pair! {
+                    self.sp_v0_info <= <raw_key: _>|<raw_value: SilentPaymentV0Info>
+                }
+            }
+            PSBT_OUT_SP_V0_LABEL => {
+                impl_psbt_insert_pair! {
+                    self.sp_v0_label <= <raw_key: _>|<raw_value: u32>
                 }
             }
             PSBT_OUT_PROPRIETARY => {
@@ -119,6 +142,8 @@ impl Output {
         combine!(witness_script, self, other);
         combine!(tap_internal_key, self, other);
         combine!(tap_tree, self, other);
+        combine!(sp_v0_info, self, other);
+        combine!(sp_v0_label, self, other);
     }
 }
 
@@ -148,6 +173,14 @@ impl Map for Output {
 
         impl_psbt_get_pair! {
             rv.push_map(self.tap_key_origins, PSBT_OUT_TAP_BIP32_DERIVATION)
+        }
+
+        impl_psbt_get_pair! {
+            rv.push(self.sp_v0_info, PSBT_OUT_SP_V0_INFO)
+        }
+
+        impl_psbt_get_pair! {
+            rv.push(self.sp_v0_label, PSBT_OUT_SP_V0_LABEL)
         }
 
         for (key, value) in self.proprietary.iter() {

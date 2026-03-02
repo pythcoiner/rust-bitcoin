@@ -137,6 +137,8 @@ impl_psbt_hash_de_serialize!(TapNodeHash);
 impl_psbt_hash_de_serialize!(hash160::Hash);
 impl_psbt_hash_de_serialize!(sha256d::Hash);
 
+impl_psbt_de_serialize!(u32);
+
 // taproot
 impl_psbt_de_serialize!(Vec<TapLeafHash>);
 
@@ -397,6 +399,47 @@ impl Deserialize for TapTree {
     }
 }
 
+/// Silent Payment v0 output information as defined by BIP 375.
+///
+/// Contains the scan and spend public keys for a Silent Payment output.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(crate = "actual_serde"))]
+pub struct SilentPaymentV0Info {
+    /// The scan public key (33 bytes, compressed SEC encoding).
+    pub scan_key: secp256k1::PublicKey,
+    /// The spend public key (33 bytes, compressed SEC encoding).
+    pub spend_key: secp256k1::PublicKey,
+}
+
+impl Serialize for SilentPaymentV0Info {
+    fn serialize(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(67);
+        buf.push(0x00); // version 0
+        buf.extend(self.scan_key.serialize());
+        buf.extend(self.spend_key.serialize());
+        buf
+    }
+}
+
+impl Deserialize for SilentPaymentV0Info {
+    fn deserialize(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() != 67 {
+            return Err(Error::SilentPayment(
+                "invalid Silent Payment v0 info length (expected 67 bytes)",
+            ));
+        }
+        if bytes[0] != 0x00 {
+            return Err(Error::SilentPayment(
+                "unsupported Silent Payment version (expected v0)",
+            ));
+        }
+        let scan_key = secp256k1::PublicKey::deserialize(&bytes[1..34])?;
+        let spend_key = secp256k1::PublicKey::deserialize(&bytes[34..67])?;
+        Ok(SilentPaymentV0Info { scan_key, spend_key })
+    }
+}
+
 // Helper function to compute key source len
 fn key_source_len(key_source: &KeySource) -> usize { 4 + 4 * (key_source.1).as_ref().len() }
 
@@ -456,6 +499,54 @@ mod tests {
         let non_standard_sighash = [222u8, 0u8, 0u8, 0u8]; // 32 byte value.
         let sighash = PsbtSighashType::deserialize(&non_standard_sighash);
         assert!(sighash.is_ok())
+    }
+
+    #[test]
+    fn silent_payment_v0_info_roundtrip() {
+        let scan_key = secp256k1::PublicKey::from_slice(&[
+            0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE,
+            0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81,
+            0x5B, 0x16, 0xF8, 0x17, 0x98,
+        ])
+        .unwrap();
+        let spend_key = secp256k1::PublicKey::from_slice(&[
+            0x03, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE,
+            0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81,
+            0x5B, 0x16, 0xF8, 0x17, 0x98,
+        ])
+        .unwrap();
+        let info = SilentPaymentV0Info { scan_key, spend_key };
+        let serialized = Serialize::serialize(&info);
+        assert_eq!(serialized.len(), 67);
+        assert_eq!(serialized[0], 0x00); // version byte
+        let deserialized = SilentPaymentV0Info::deserialize(&serialized).unwrap();
+        assert_eq!(info, deserialized);
+    }
+
+    #[test]
+    fn silent_payment_v0_info_invalid_length() {
+        let result = SilentPaymentV0Info::deserialize(&[0x00; 66]);
+        assert!(result.is_err());
+        let result = SilentPaymentV0Info::deserialize(&[0x00; 68]);
+        assert!(result.is_err());
+        let result = SilentPaymentV0Info::deserialize(&[]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn silent_payment_v0_info_invalid_version() {
+        // Build a valid-length buffer but with version byte != 0x00
+        let scan_key = secp256k1::PublicKey::from_slice(&[
+            0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE,
+            0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81,
+            0x5B, 0x16, 0xF8, 0x17, 0x98,
+        ])
+        .unwrap();
+        let info = SilentPaymentV0Info { scan_key, spend_key: scan_key };
+        let mut serialized = Serialize::serialize(&info);
+        serialized[0] = 0x01; // bad version
+        let result = SilentPaymentV0Info::deserialize(&serialized);
+        assert!(result.is_err());
     }
 
     #[test]
